@@ -237,7 +237,7 @@ def dashboard(request: Request):
             paused = 1
 
         est_cost = round((bw_mb / 1024) * RATE_PER_GB_BANDWIDTH + (size * RATE_PER_MB_STORAGE), 4)
-        url = f"http://{sub}.localhost:8090"
+        url = f"https://{sub}.spotpicx.me"
 
         total_mb += size
         total_reqs += u["requests"]
@@ -257,7 +257,7 @@ def dashboard(request: Request):
                     </div>
                     <span class="text-xs px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-400">{src} • {size} MB</span>
                 </div>
-                <a href="{url}" target="_blank" class="text-sm text-zinc-400 hover:text-white transition break-all">{sub}.localhost:8090 ↗</a>
+                <a href="{url}" target="_blank" class="text-sm text-zinc-400 hover:text-white transition break-all">{sub}.spotpicx.me ↗</a>
                 <div class="grid grid-cols-3 gap-2 mt-4 pt-3 border-t border-zinc-900 text-center">
                     <div class="bg-black/60 rounded-lg py-2 px-1"><div class="text-xs text-zinc-500">Requests</div><div class="text-sm font-semibold">{u["requests"]}</div></div>
                     <div class="bg-black/60 rounded-lg py-2 px-1"><div class="text-xs text-zinc-500">Bandwidth</div><div class="text-sm font-semibold">{bw_mb} MB</div></div>
