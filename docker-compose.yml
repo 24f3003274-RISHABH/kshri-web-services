@@ -1,0 +1,43 @@
+services:
+  kws-nginx:
+    image: nginx:alpine
+    container_name: kws_nginx
+    ports:
+      - "8090:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./sites:/sites:ro
+      - ./logs:/var/log/nginx
+    restart: unless-stopped
+
+  kws-api:
+    build: ./api
+    container_name: kws_api
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./sites:/sites
+      - ./logs:/logs:ro
+      - ./data:/data
+    restart: unless-stopped
+
+  kws-cadvisor:
+    image: gcr.io/cadvisor/cadvisor:latest
+    container_name: kws_cadvisor
+    ports:
+      - "8085:8080"
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+    restart: unless-stopped
+
+  kws-uptime-kuma:
+    image: louislam/uptime-kuma:1
+    container_name: kws_uptime_kuma
+    ports:
+      - "3001:3001"
+    volumes:
+      - ./uptime-data:/app/data
+    restart: unless-stopped

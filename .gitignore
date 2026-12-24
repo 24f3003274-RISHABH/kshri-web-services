@@ -1,0 +1,14 @@
+# Secrets & local env
+.env
+.env.bak
+
+# Runtime data & databases
+data/
+logs/
+sites/
+uptime-data/
+
+# Python / build artifacts
+__pycache__/
+*.pyc
+node_modules/
