@@ -4,7 +4,60 @@ import json
 import re
 import secrets
 import shutil
-import sqlite3
+import re
+import os
+import psycopg2
+from psycopg2 import errors as pg_errors
+
+class _PGCursor:
+    def __init__(self, cur):
+        self._cur = cur
+    def execute(self, sql, params=None):
+        sql = sql.replace("?", "%s")
+        # Convert SQLite AUTOINCREMENT syntax if present in init_db
+        sql = re.sub(r"INTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT", "SERIAL PRIMARY KEY", sql, flags=re.I)
+        if params is None:
+            self._cur.execute(sql)
+        else:
+            self._cur.execute(sql, params)
+        return self
+    def fetchone(self):
+        return self._cur.fetchone()
+    def fetchall(self):
+        return self._cur.fetchall()
+    @property
+    def lastrowid(self):
+        return None
+    @property
+    def description(self):
+        return self._cur.description
+
+class _PGConn:
+    def __init__(self, dsn):
+        self._conn = psycopg2.connect(dsn)
+        self._conn.autocommit = True
+    def __enter__(self):
+        return self
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type:
+            self._conn.rollback()
+        else:
+            self._conn.commit()
+        self._conn.close()
+    def execute(self, sql, params=None):
+        return _PGCursor(self._conn.cursor()).execute(sql, params)
+    def cursor(self):
+        return _PGCursor(self._conn.cursor())
+    def commit(self):
+        self._conn.commit()
+
+class sqlite3:
+    IntegrityError = psycopg2.IntegrityError
+    OperationalError = psycopg2.Error
+    @staticmethod
+    def connect(_path=None):
+        return _PGConn(os.environ["DATABASE_URL"])
+
 import subprocess
 import zipfile
 from collections import defaultdict
@@ -16,7 +69,7 @@ SITES_DIR = Path("/sites")
 LOG_FILE = Path("/logs/kws_access.log")
 DB_PATH = Path("/data/kws.db")
 SITES_DIR.mkdir(parents=True, exist_ok=True)
-DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+# DB_PATH.parent.mkdir(parents=True, exist_ok=True)  # using PostgreSQL
 
 MAX_ZIP_BYTES = 50 * 1024 * 1024  # 50 MB
 RATE_PER_GB_BANDWIDTH = 5.0
