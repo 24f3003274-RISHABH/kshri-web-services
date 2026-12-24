@@ -1,0 +1,25 @@
+name: KWS CI/CD
+
+on:
+  push:
+    branches: ["main"]
+
+jobs:
+  ci-and-deploy:
+    runs-on: self-hosted
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Validate Python syntax
+        run: python3 -m py_compile api/main.py
+
+      - name: Validate Docker Compose config
+        run: docker compose config -q
+
+      - name: Deploy updated KWS stack
+        run: |
+          cd /home/rishabh/kws
+          git pull origin main
+          docker compose up -d --build kws-api
+          docker compose ps
