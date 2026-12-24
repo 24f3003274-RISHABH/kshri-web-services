@@ -15,7 +15,7 @@ jobs:
         run: python3 -m py_compile api/main.py
 
       - name: Validate Docker Compose config
-        run: docker compose config -q
+        run: docker compose --env-file /home/rishabh/kws/.env -f docker-compose.yml config -q
 
       - name: Deploy updated KWS stack
         run: |
