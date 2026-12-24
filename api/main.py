@@ -1,3 +1,4 @@
+from datetime import datetime, timezone, timedelta
 import hashlib
 import json
 import re
@@ -155,6 +156,28 @@ def login_page(msg: str = ""):
                 </form>
             </div>
         </div>
+    
+    <script>
+    setInterval(async () => {{
+      try {{
+        const res = await fetch('/api/metrics');
+        if (!res.ok) return;
+        const data = await res.json();
+        const tr = document.getElementById('total-reqs');
+        const tb = document.getElementById('total-bw');
+        if (tr) tr.textContent = data.total_reqs;
+        if (tb) tb.textContent = data.total_bw_mb;
+        for (const [sub, m] of Object.entries(data.sites)) {{
+          const r = document.getElementById('req-' + sub);
+          const b = document.getElementById('bw-' + sub);
+          const c = document.getElementById('cost-' + sub);
+          if (r) r.textContent = m.requests;
+          if (b) b.textContent = m.bw_mb + ' MB';
+          if (c) c.textContent = '₹' + m.est_cost;
+        }}
+      }} catch (e) {{}}
+    }}, 3000);
+    </script>
     </body>
     </html>
     """
@@ -252,16 +275,16 @@ def dashboard(request: Request):
                 <div class="flex items-center justify-between mb-2">
                     <div class="flex items-center gap-2">
                         <span class="w-2.5 h-2.5 rounded-full {dot_class}"></span>
-                        <h3 class="font-semibold text-zinc-100">{sub}</h3>
+                        <a href="/project/{sub}" class="font-semibold text-zinc-100 hover:underline">{sub}</a>
                         {status_badge}
                     </div>
                     <span class="text-xs px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-400">{src} • {size} MB</span>
                 </div>
                 <a href="{url}" target="_blank" class="text-sm text-zinc-400 hover:text-white transition break-all">{sub}.spotpicx.me ↗</a>
                 <div class="grid grid-cols-3 gap-2 mt-4 pt-3 border-t border-zinc-900 text-center">
-                    <div class="bg-black/60 rounded-lg py-2 px-1"><div class="text-xs text-zinc-500">Requests</div><div class="text-sm font-semibold">{u["requests"]}</div></div>
-                    <div class="bg-black/60 rounded-lg py-2 px-1"><div class="text-xs text-zinc-500">Bandwidth</div><div class="text-sm font-semibold">{bw_mb} MB</div></div>
-                    <div class="bg-black/60 rounded-lg py-2 px-1"><div class="text-xs text-zinc-500">Est. Bill</div><div class="text-sm font-semibold text-emerald-400">₹{est_cost}</div></div>
+                    <div class="bg-black/60 rounded-lg py-2 px-1"><div class="text-xs text-zinc-500">Requests</div><div id="req-{sub}" class="text-sm font-semibold">{u["requests"]}</div></div>
+                    <div class="bg-black/60 rounded-lg py-2 px-1"><div class="text-xs text-zinc-500">Bandwidth</div><div id="bw-{sub}" class="text-sm font-semibold">{bw_mb} MB</div></div>
+                    <div class="bg-black/60 rounded-lg py-2 px-1"><div class="text-xs text-zinc-500">Est. Bill</div><div id="cost-{sub}" class="text-sm font-semibold text-emerald-400">₹{est_cost}</div></div>
                 </div>
             </div>
             <div class="flex items-center justify-between mt-4 pt-3 border-t border-zinc-900">
@@ -297,8 +320,8 @@ def dashboard(request: Request):
                     <span class="text-xs px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-300">{plan_cfg["label"]} • {len(rows)}/{plan_cfg["max_sites"]} Sites</span>
                 </div>
                 <div class="flex items-center gap-3 text-xs text-zinc-400">
-                    <span>Req: <strong class="text-white">{total_reqs}</strong></span>
-                    <span>BW: <strong class="text-white">{total_bw_mb}/{plan_cfg["max_bw_mb"]} MB</strong></span>
+                    <span>Req: <strong id="total-reqs" class="text-white">{total_reqs}</strong></span>
+                    <span>BW: <strong id="total-bw" class="text-white">{total_bw_mb}</strong><strong>/{plan_cfg["max_bw_mb"]} MB</strong></span>
                     <form action="/plan/switch" method="post">
                         <input type="hidden" name="plan" value="{next_plan}">
                         <button type="submit" class="bg-emerald-500/10 text-emerald-400 border border-emerald-800 px-2.5 py-1 rounded hover:bg-emerald-500/20 transition">{plan_btn_text}</button>
@@ -468,3 +491,213 @@ def delete_site(request: Request, subdomain: str):
                 if d.exists() and d.is_dir():
                     shutil.rmtree(d)
     return RedirectResponse(url="/", status_code=303)
+
+
+@app.get("/api/metrics")
+def api_metrics(request: Request):
+    user = get_current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    with sqlite3.connect(DB_PATH) as conn:
+        rows = conn.execute("SELECT subdomain, paused FROM sites WHERE owner_id = ?", (user["id"],)).fetchall()
+    usage = get_usage_stats()
+    sites_data = {}
+    total_reqs = 0
+    total_bytes = 0
+    for sub, paused in rows:
+        site_path = SITES_DIR / (f".paused_{sub}" if paused else sub)
+        size = dir_size_mb(site_path)
+        u = usage.get(sub, {"requests": 0, "bytes": 0})
+        bw_mb = round(u["bytes"] / (1024 * 1024), 3)
+        est_cost = round((bw_mb / 1024) * RATE_PER_GB_BANDWIDTH + (size * RATE_PER_MB_STORAGE), 4)
+        total_reqs += u["requests"]
+        total_bytes += u["bytes"]
+        sites_data[sub] = {"requests": u["requests"], "bw_mb": bw_mb, "est_cost": est_cost, "size": size, "paused": bool(paused)}
+    return {
+        "total_reqs": total_reqs,
+        "total_bw_mb": round(total_bytes / (1024 * 1024), 3),
+        "sites": sites_data,
+    }
+
+@app.post("/project/{subdomain}/toggle")
+def toggle_site(request: Request, subdomain: str):
+    user = get_current_user(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    with sqlite3.connect(DB_PATH) as conn:
+        row = conn.execute("SELECT owner_id, paused FROM sites WHERE subdomain = ?", (subdomain,)).fetchone()
+        if row and row[0] == user["id"]:
+            if row[1]:
+                resume_site_dir(subdomain)
+                conn.execute("UPDATE sites SET paused = 0 WHERE subdomain = ?", (subdomain,))
+            else:
+                pause_site_dir(subdomain)
+                conn.execute("UPDATE sites SET paused = 1 WHERE subdomain = ?", (subdomain,))
+    return RedirectResponse(url=f"/project/{subdomain}", status_code=303)
+
+@app.get("/project/{subdomain}", response_class=HTMLResponse)
+def project_detail(request: Request, subdomain: str):
+    user = get_current_user(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    with sqlite3.connect(DB_PATH) as conn:
+        row = conn.execute("SELECT source, paused FROM sites WHERE subdomain = ? AND owner_id = ?", (subdomain, user["id"])).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Project not found")
+    src, paused = row
+    site_path = SITES_DIR / (f".paused_{subdomain}" if paused else subdomain)
+    size = dir_size_mb(site_path)
+    usage = get_usage_stats().get(subdomain, {"requests": 0, "bytes": 0})
+    bw_mb = round(usage["bytes"] / (1024 * 1024), 3)
+    est_cost = round((bw_mb / 1024) * RATE_PER_GB_BANDWIDTH + (size * RATE_PER_MB_STORAGE), 4)
+
+    # List top-level files
+    files = sorted(site_path.iterdir(), key=lambda f: (not f.is_dir(), f.name)) if site_path.exists() else []
+    files_html = ""
+    for f in files[:30]:
+        is_dir = f.is_dir()
+        icon = "📁" if is_dir else "📄"
+        f_size = f"{round(f.stat().st_size / 1024, 1)} KB" if not is_dir else "dir"
+        files_html += f"""
+        <div class="flex items-center justify-between px-3 py-2 border-b border-zinc-900 last:border-0 hover:bg-zinc-900/50 transition text-xs font-mono">
+            <span class="text-zinc-200 flex items-center gap-2"><span>{icon}</span>{f.name}{"/" if is_dir else ""}</span>
+            <span class="text-zinc-500">{f_size}</span>
+        </div>"""
+    if not files_html:
+        files_html = '<div class="p-4 text-xs text-zinc-500 text-center">No files found.</div>'
+
+    # Parse recent access logs into IST + Vercel-style rows
+    IST = timezone(timedelta(hours=5, minutes=30))
+    log_rows_html = ""
+    if LOG_FILE.exists():
+        lines = LOG_FILE.read_text(encoding="utf-8", errors="ignore").splitlines()[-300:]
+        count = 0
+        for line in reversed(lines):
+            if f"{subdomain}." not in line:
+                continue
+            try:
+                entry = json.loads(line)
+                raw_time = entry.get("time", "")
+                if raw_time:
+                    dt = datetime.fromisoformat(raw_time.replace("Z", "+00:00")).astimezone(IST)
+                    time_str = dt.strftime("%d %b, %I:%M:%S %p IST")
+                else:
+                    time_str = "—"
+                status = int(entry.get("status", 200))
+                req_bytes = int(entry.get("bytes", 0))
+                kb = f"{round(req_bytes / 1024, 1)} KB" if req_bytes >= 1024 else f"{req_bytes} B"
+                path = entry.get("uri") or entry.get("request", "/")
+                method = entry.get("method", "GET")
+                if status < 300:
+                    badge_cls = "text-emerald-400 bg-emerald-950/60 border-emerald-800/70"
+                elif status < 400:
+                    badge_cls = "text-sky-400 bg-sky-950/60 border-sky-800/70"
+                else:
+                    badge_cls = "text-red-400 bg-red-950/60 border-red-800/70"
+                log_rows_html += f"""
+                <tr class="border-b border-zinc-900 hover:bg-zinc-900/40 transition font-mono text-[11px]">
+                    <td class="px-3 py-2 text-zinc-400 whitespace-nowrap">{time_str}</td>
+                    <td class="px-2 py-2"><span class="px-1.5 py-0.5 rounded border {badge_cls}">{status}</span></td>
+                    <td class="px-2 py-2 text-zinc-500">{method}</td>
+                    <td class="px-2 py-2 text-zinc-200 truncate max-w-[160px]" title="{path}">{path}</td>
+                    <td class="px-3 py-2 text-right text-zinc-500 whitespace-nowrap">{kb}</td>
+                </tr>"""
+                count += 1
+                if count >= 20:
+                    break
+            except (json.JSONDecodeError, ValueError):
+                continue
+
+    if not log_rows_html:
+        log_rows_html = '<tr><td colspan="5" class="px-3 py-6 text-center text-xs text-zinc-500">No requests logged yet.</td></tr>'
+
+    dot_cls = "bg-amber-400" if paused else "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]"
+    status_label = "PAUSED" if paused else "LIVE"
+    status_cls = "text-amber-300 bg-amber-950/60 border-amber-800" if paused else "text-emerald-300 bg-emerald-950/60 border-emerald-800"
+    toggle_text = "Resume Site" if paused else "Pause Site"
+
+    return f"""
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+        <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>{subdomain} — KWS Deployment</title>
+        <script src="https://cdn.tailwindcss.com"></script>
+    </head>
+    <body class="bg-black text-zinc-100 min-h-screen font-sans antialiased">
+        <nav class="border-b border-zinc-800 bg-black/80 backdrop-blur sticky top-0 z-10">
+            <div class="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between">
+                <div class="flex items-center gap-3 text-sm">
+                    <a href="/" class="flex items-center gap-2 text-zinc-400 hover:text-white transition">
+                        <span class="w-6 h-6 bg-white text-black font-bold flex items-center justify-center rounded text-xs">▲</span>
+                        <span>KWS</span>
+                    </a>
+                    <span class="text-zinc-600">/</span>
+                    <span class="font-semibold text-white">{subdomain}</span>
+                    <span class="inline-flex items-center gap-1.5 text-[11px] px-2 py-0.5 rounded-full border {status_cls}">
+                        <span class="w-1.5 h-1.5 rounded-full {dot_cls}"></span>{status_label}
+                    </span>
+                </div>
+                <div class="flex items-center gap-2">
+                    <a href="https://{subdomain}.spotpicx.me" target="_blank" class="text-xs bg-white text-black font-semibold px-3.5 py-1.5 rounded-md hover:bg-zinc-200 transition">Visit ↗</a>
+                    <form action="/project/{subdomain}/toggle" method="post">
+                        <button type="submit" class="text-xs bg-zinc-900 border border-zinc-700 hover:border-zinc-500 text-zinc-200 px-3 py-1.5 rounded-md transition">{toggle_text}</button>
+                    </form>
+                </div>
+            </div>
+        </nav>
+
+        <main class="max-w-6xl mx-auto px-6 py-8 space-y-6">
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div class="bg-zinc-950 border border-zinc-800 rounded-xl p-4">
+                    <div class="text-xs text-zinc-500 mb-1">Production Domain</div>
+                    <a href="https://{subdomain}.spotpicx.me" target="_blank" class="text-sm font-mono text-white hover:underline break-all">{subdomain}.spotpicx.me</a>
+                </div>
+                <div class="bg-zinc-950 border border-zinc-800 rounded-xl p-4">
+                    <div class="text-xs text-zinc-500 mb-1">Framework • Bundle</div>
+                    <div class="text-sm font-semibold text-zinc-100">{src} <span class="text-zinc-500 font-normal">• {size} MB</span></div>
+                </div>
+                <div class="bg-zinc-950 border border-zinc-800 rounded-xl p-4">
+                    <div class="text-xs text-zinc-500 mb-1">Requests • Bandwidth</div>
+                    <div class="text-sm font-semibold text-zinc-100">{usage["requests"]} <span class="text-zinc-500 font-normal">• {bw_mb} MB</span></div>
+                </div>
+                <div class="bg-zinc-950 border border-zinc-800 rounded-xl p-4">
+                    <div class="text-xs text-zinc-500 mb-1">Estimated Cost</div>
+                    <div class="text-sm font-semibold text-emerald-400">₹{est_cost}</div>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                <section class="bg-zinc-950 border border-zinc-800 rounded-xl overflow-hidden flex flex-col">
+                    <div class="px-4 py-3 border-b border-zinc-800 flex items-center justify-between">
+                        <h2 class="text-xs font-semibold uppercase tracking-wider text-zinc-400">Deployed Files</h2>
+                        <span class="text-[11px] text-zinc-500 font-mono">root/</span>
+                    </div>
+                    <div class="divide-y divide-zinc-900">{files_html}</div>
+                </section>
+
+                <section class="lg:col-span-2 bg-zinc-950 border border-zinc-800 rounded-xl overflow-hidden">
+                    <div class="px-4 py-3 border-b border-zinc-800 flex items-center justify-between">
+                        <h2 class="text-xs font-semibold uppercase tracking-wider text-zinc-400">Runtime Access Logs</h2>
+                        <span class="text-[11px] text-emerald-400 font-mono">IST (UTC+5:30) • Last 20</span>
+                    </div>
+                    <div class="overflow-x-auto max-h-96">
+                        <table class="w-full text-left border-collapse">
+                            <thead class="bg-black/60 border-b border-zinc-800 text-[10px] uppercase tracking-wider text-zinc-500 sticky top-0">
+                                <tr>
+                                    <th class="px-3 py-2 font-medium">Time (IST)</th>
+                                    <th class="px-2 py-2 font-medium">Status</th>
+                                    <th class="px-2 py-2 font-medium">Method</th>
+                                    <th class="px-2 py-2 font-medium">Path</th>
+                                    <th class="px-3 py-2 font-medium text-right">Size</th>
+                                </tr>
+                            </thead>
+                            <tbody>{log_rows_html}</tbody>
+                        </table>
+                    </div>
+                </section>
+            </div>
+        </main>
+    </body>
+    </html>
+    """
